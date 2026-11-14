@@ -1,7 +1,8 @@
 # Luvuyo's SVM starter
 
-Independent starter for Hack2TheFuture 2026. The upstream repository could not be
-read without GitHub authentication. These files have NOT been integrated with,
+Independent starter for Hack2TheFuture 2026, updated against the supplied Biology
+Track challenge description and event slides. The upstream repository returns
+404 for the connected GitHub account. These files have NOT been integrated with,
 committed to, or pushed to ThomasAcuna/anticancer-peptide-ml.
 
 ## Integration boundary
@@ -65,11 +66,21 @@ C values and class weights. Grouped out-of-fold sigmoid calibration supplies
 positive-class probabilities. Explicit calibration keeps scaling inside each fold
 and avoids SVC's internal ungrouped probability estimation.
 
-Balanced accuracy is a provisional selection metric; `--scoring roc_auc` is also
-available. Confirm the official competition metric before final model selection.
-The report includes held-out balanced accuracy, positive/negative recall, MCC,
-ROC AUC, Brier score and a confusion matrix. Predictions use a fixed probability
-threshold of 0.5 for these classification metrics; probability outputs are retained.
+The official primary score is the mean of anticancer accuracy and hemolytic
+accuracy. The stated ranking then uses total true positives, average AUC, and
+average MCC. The brief also describes probability/selectivity tie-breaking without
+a complete formula. Default search scoring is now **accuracy**;
+`--scoring balanced_accuracy` and `--scoring roc_auc` remain available for experiments.
+The report includes held-out accuracy, balanced accuracy, positive/negative recall,
+MCC, ROC AUC, Brier score and a confusion matrix.
+
+Each task has its own `--threshold` (default 0.5), saved in its model bundle.
+This starter does not automatically optimize thresholds. Choose any nondefault
+threshold using training-only validation before independent evaluation, never the
+final test or repeated examination of the evaluation holdout. Grid search uses the
+SVM class decision for accuracy selection; report/submission binary predictions
+use the calibrated probability and saved threshold. These are different selection
+and decision stages, so compare the final held-out report before selecting a run.
 
 For each task, training writes a `.joblib` bundle, JSON report and validation CSV.
 After evaluation, the selected configuration is refitted on all supplied
@@ -92,9 +103,46 @@ Repeat with the hemolytic model. Each output preserves input IDs (including lead
 zeros) and row order. Feature columns may be arranged differently in the CSV;
 the saved schema controls model order. The manifest itself must match training.
 
-These are **intermediate per-task prediction files**, not a claim about the
-competition's official CSV format. Once the sample submission is available,
-integrate the two outputs by ID into its exact schema and check full ID coverage.
+The `predict` outputs above remain intermediate per-task files. To produce the
+challenge's specified final format, run both saved SVMs together:
+
+```bash
+python svm_workflow.py submit \
+  --sequences ../final_test_sequences.csv \
+  --features final_features.csv --schema feature_schema.json \
+  --anticancer-model artifacts/anticancer_svm.joblib \
+  --hemolytic-model artifacts/hemolytic_svm.joblib \
+  --template ../submission_template.csv \
+  --output submission.csv
+```
+
+`final_features.csv` must first be exported by Thomas's extractor, retaining the
+original `id` for every row. Feature rows are aligned by ID, so different export
+ordering is safe; missing/extra IDs fail. The raw final input has `id,sequence`.
+Original sequence strings and row order are preserved, including repeated
+sequences under distinct IDs. The optional `--template` verifies its header exactly.
+The output contains these six columns, with no added ID or pandas index:
+
+```text
+sequence,anticancer_probability,anticancer_prediction,hemolytic_probability,hemolytic_prediction,verdict
+```
+
+Both probabilities are unrounded model outputs in [0,1]. Each prediction is 0/1
+using its task's saved threshold (`probability >= threshold` means 1). The verdict
+mapping is exactly:
+
+| Anticancer | Hemolytic | Verdict |
+| --- | --- | --- |
+| 1 | 0 | Selective |
+| 1 | 1 | Works but toxic |
+| 0 | 1 | Toxic and doesn't work |
+| 0 | 0 | Does nothing |
+
+The command writes a local CSV and reports elapsed scoring time; it does not
+upload or retrain. Time Thomas's extraction separately and rehearse the complete
+sequence-to-submission workflow once integrated. If either selected team model is
+Thomas's alternative classifier, adapt this runner to its saved model interface;
+the current runner expects these SVM bundles.
 The script rejects duplicate IDs, missing/nonfinite features, incompatible feature
 contracts and scikit-learn version mismatches. Load only trusted team model files,
 since joblib deserialization executes Python objects.
@@ -112,6 +160,8 @@ python -m unittest discover -s tests -v
 Tests use temporary synthetic numerical data only. They exercise both task paths,
 group separation, missing labels, feature order, malformed inputs, persistence,
 prediction in fresh Python processes, ID preservation and schema mismatch rejection.
+They also cover exact submission columns, all four verdicts, saved per-task
+thresholds, reordered feature exports and missing final IDs.
 They establish code operation, not biological performance.
 
 ## Next integration steps
@@ -119,5 +169,22 @@ They establish code operation, not biological performance.
 1. Inspect the authenticated upstream repository and its AGENTS.md instructions.
 2. Reuse Thomas's actual export/interface and agree on shared split assignments.
 3. Place these components in the existing structure on Luvuyo's SVM branch.
-4. Train on real exports, compare metrics and confirm official output columns.
+4. Train on real exports and compare both task accuracies, sensitivity and specificity.
 5. Rehearse predictions on demo data before the final dataset release.
+
+## Event constraints confirmed from the PDFs
+
+- Train anticancer only on the supplied real anticancer dataset, and hemolytic
+  only on its own supplied real dataset. A peptide appearing in both is expected.
+- Demo data are random/fake: use them to test plumbing, never for model training.
+  The unit tests' synthetic numerical fixtures are also tests only, not peptide data.
+- Final input is `final_test_sequences.csv`, approximately 650 unlabeled rows,
+  released 30 minutes before the 4:00 PM deadline. Score every row with both models.
+- Submit one CSV per team through the supplied Google Form before 4:00 PM;
+  only the last submission before the deadline counts. Do not retrain at release.
+- External pretrained anticancer/hemolytic prediction APIs cannot be passed through
+  as your own predictions. Use models trained on the supplied datasets.
+- You must be able to explain your code; possible winners will be questioned.
+  The event slides restrict AI to programming, while the track brief also describes
+  learning/debugging support. Keep assistance within programming and explanation
+  of this implementation, and ask a mentor about any rule ambiguity.

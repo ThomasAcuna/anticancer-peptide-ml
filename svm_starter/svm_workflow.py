@@ -6,6 +6,7 @@ import csv
 import hashlib
 import json
 from pathlib import Path
+from time import perf_counter
 
 import joblib
 import numpy as np
@@ -13,12 +14,25 @@ import pandas as pd
 import sklearn
 from sklearn.base import clone
 from sklearn.calibration import CalibratedClassifierCV
-from sklearn.metrics import (balanced_accuracy_score, brier_score_loss,
+from sklearn.metrics import (accuracy_score, balanced_accuracy_score, brier_score_loss,
                              confusion_matrix, matthews_corrcoef, roc_auc_score)
 from sklearn.model_selection import GridSearchCV, StratifiedGroupKFold
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
+
+
+SUBMISSION_COLUMNS = ["sequence", "anticancer_probability", "anticancer_prediction",
+                      "hemolytic_probability", "hemolytic_prediction", "verdict"]
+VERDICTS = {(1, 0): "Selective", (1, 1): "Works but toxic",
+            (0, 1): "Toxic and doesn't work", (0, 0): "Does nothing"}
+
+
+def validate_threshold(value):
+    value = float(value)
+    if not np.isfinite(value) or not 0 <= value <= 1:
+        raise ValueError("Threshold must be between 0 and 1.")
+    return value
 
 
 def read_schema(path):
@@ -86,6 +100,7 @@ def positive_probability(model, features):
 
 
 def train(args):
+    threshold = validate_threshold(args.threshold)
     schema = read_schema(args.schema)
     metadata = [args.id_column, args.label_column, args.group_column]
     if len(set(metadata)) != 3:
@@ -137,7 +152,7 @@ def train(args):
         estimator=clone(search.best_estimator_), method="sigmoid", cv=folds, ensemble=False)
     evaluated.fit(x_train, y_train)
     probabilities = positive_probability(evaluated, features.iloc[valid_rows])
-    predictions = (probabilities >= 0.5).astype(int)
+    predictions = (probabilities >= threshold).astype(int)
     truth = labels.iloc[valid_rows]
     tn, fp, fn, tp = confusion_matrix(truth, predictions, labels=[0, 1]).ravel()
     report = {
@@ -145,6 +160,7 @@ def train(args):
         "selection_metric": args.scoring, "best_parameters": search.best_params_,
         "best_inner_cv_score": float(search.best_score_),
         "holdout_metrics": {
+            "accuracy": float(accuracy_score(truth, predictions)),
             "balanced_accuracy": float(balanced_accuracy_score(truth, predictions)),
             "positive_recall": float(tp / (tp + fn)),
             "negative_recall": float(tn / (tn + fp)),
@@ -155,7 +171,8 @@ def train(args):
         "unknown_labels_excluded": excluded,
         "holdout_train_ids": frame.iloc[train_rows][args.id_column].tolist(),
         "holdout_validation_ids": frame.iloc[valid_rows][args.id_column].tolist(),
-        "threshold": 0.5,
+        "threshold": threshold,
+        "threshold_selection": "Supplied before evaluation; not tuned on this holdout.",
         "final_fit": "Selected settings refitted on all supplied known-label rows; holdout metrics above use training split only.",
         "schema": schema, "seed": args.seed,
         "training_csv_sha256": hashlib.sha256(Path(args.input).read_bytes()).hexdigest(),
@@ -167,6 +184,7 @@ def train(args):
     output = Path(args.output_dir)
     output.mkdir(parents=True, exist_ok=True)
     joblib.dump({"model": final_model, "schema": schema, "task": args.task,
+                 "threshold": threshold,
                  "sklearn_version": sklearn.__version__, "metadata_columns": metadata},
                 output / f"{args.task}_svm.joblib")
     (output / f"{args.task}_report.json").write_text(json.dumps(report, indent=2) + "\n")
@@ -196,6 +214,62 @@ def predict(args):
     print(f"Wrote {len(result)} predictions to {destination}")
 
 
+def build_submission(sequences, anticancer, hemolytic, anticancer_threshold, hemolytic_threshold):
+    """Keep sequence strings unchanged and map the four binary outcomes exactly."""
+    if sequences.empty or sequences.isna().any():
+        raise ValueError("Submission needs nonempty sequences.")
+    if not sequences.str.fullmatch(r"[ACDEFGHIKLMNPQRSTVWY]+").all():
+        raise ValueError("Sequences must use uppercase standard amino acids, unchanged from input.")
+    scores = [np.asarray(p, dtype=float) for p in (anticancer, hemolytic)]
+    for score in scores:
+        if score.shape != (len(sequences),) or not np.isfinite(score).all() or ((score < 0) | (score > 1)).any():
+            raise ValueError("Each sequence requires one finite probability between 0 and 1 per task.")
+    ac = (scores[0] >= validate_threshold(anticancer_threshold)).astype(int)
+    he = (scores[1] >= validate_threshold(hemolytic_threshold)).astype(int)
+    result = pd.DataFrame({
+        "sequence": sequences.to_numpy(), "anticancer_probability": scores[0],
+        "anticancer_prediction": ac, "hemolytic_probability": scores[1],
+        "hemolytic_prediction": he,
+        "verdict": [VERDICTS[(int(a), int(h))] for a, h in zip(ac, he)]})
+    return result.loc[:, SUBMISSION_COLUMNS]
+
+
+def submit(args):
+    """Score both saved SVMs using Thomas's feature export and assemble one CSV."""
+    started = perf_counter()
+    raw = read_table(args.sequences, "id")
+    if "sequence" not in raw:
+        raise ValueError("Final input needs id and sequence columns.")
+    exported = read_table(args.features, "id")
+    if set(raw["id"]) != set(exported["id"]):
+        raise ValueError("Feature export IDs must exactly cover the final input IDs.")
+    # Use identifiers, never positional joins: exports may be sorted differently.
+    exported = exported.set_index("id").loc[raw["id"]].reset_index()
+    if "sequence" in exported and exported["sequence"].tolist() != raw["sequence"].tolist():
+        raise ValueError("Feature export sequences disagree with original input IDs.")
+    schema = read_schema(args.schema)
+    probabilities, thresholds = {}, {}
+    for task, path in (("anticancer", args.anticancer_model), ("hemolytic", args.hemolytic_model)):
+        artifact = joblib.load(path)
+        if artifact["task"] != task:
+            raise ValueError(f"Wrong model supplied for {task}.")
+        if artifact["schema"] != schema or artifact["sklearn_version"] != sklearn.__version__:
+            raise ValueError("Model feature contract or scikit-learn version differs from this run.")
+        features = feature_matrix(exported, schema, artifact["metadata_columns"] + ["id", "sequence"])
+        probabilities[task] = positive_probability(artifact["model"], features)
+        thresholds[task] = artifact.get("threshold", 0.5)
+    result = build_submission(raw["sequence"], probabilities["anticancer"], probabilities["hemolytic"],
+                              thresholds["anticancer"], thresholds["hemolytic"])
+    if args.template:
+        template_columns = list(pd.read_csv(args.template, nrows=0).columns)
+        if template_columns != SUBMISSION_COLUMNS:
+            raise ValueError("Template headers differ from the six-column challenge specification; resolve before submission.")
+    destination = Path(args.output)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    result.to_csv(destination, index=False)
+    print(f"Wrote {len(result)} rows to {destination} in {perf_counter() - started:.2f}s (excludes feature extraction).")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -208,15 +282,26 @@ def main():
     training.add_argument("--cv-folds", type=int, default=3)
     training.add_argument("--holdout-folds", type=int, default=5)
     training.add_argument("--seed", type=int, default=42)
+    training.add_argument("--threshold", type=float, default=0.5,
+                          help="Task-specific threshold chosen using training-only validation")
     training.add_argument("--jobs", type=int, default=1)
-    training.add_argument("--scoring", choices=["balanced_accuracy", "roc_auc"],
-                          default="balanced_accuracy")
+    training.add_argument("--scoring", choices=["accuracy", "balanced_accuracy", "roc_auc"],
+                          default="accuracy")
     training.set_defaults(handler=train)
     prediction = commands.add_parser("predict")
     prediction.add_argument("--model", required=True)
     prediction.add_argument("--probability-column", required=True)
     prediction.add_argument("--output", required=True)
     prediction.set_defaults(handler=predict)
+    submission = commands.add_parser("submit", help="Assemble the specified six-column CSV; no upload")
+    submission.add_argument("--sequences", required=True, help="Original final_test_sequences.csv")
+    submission.add_argument("--features", required=True, help="Thomas's export for every final sequence")
+    submission.add_argument("--schema", required=True)
+    submission.add_argument("--anticancer-model", required=True)
+    submission.add_argument("--hemolytic-model", required=True)
+    submission.add_argument("--template", help="Optional official CSV template for exact header verification")
+    submission.add_argument("--output", required=True)
+    submission.set_defaults(handler=submit)
     for command in (training, prediction):
         command.add_argument("--input", required=True)
         command.add_argument("--schema", required=True)

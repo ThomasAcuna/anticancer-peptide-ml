@@ -56,7 +56,7 @@ class WorkflowTests(unittest.TestCase):
             schema = root / "schema.json"
             schema.write_text(json.dumps({"extractor_version": "TEST", "feature_columns": ["f"]}))
             args = Namespace(schema=schema, input=source, id_column="id", label_column="label",
-                             group_column="group", split_column="split")
+                             group_column="group", split_column="split", threshold=0.5)
             with self.assertRaisesRegex(ValueError, "same group"):
                 workflow.train(args)
 
@@ -80,11 +80,13 @@ class WorkflowTests(unittest.TestCase):
                 args = Namespace(schema=schema, input=source, id_column="id", label_column="label",
                                  group_column="group", split_column=None, holdout_folds=4,
                                  cv_folds=2, seed=42, jobs=1, scoring="balanced_accuracy",
+                                 threshold=0.4 if task == "anticancer" else 0.6,
                                  task=task, output_dir=root / task)
                 with contextlib.redirect_stdout(io.StringIO()):
                     workflow.train(args)
                 report = json.loads((args.output_dir / f"{task}_report.json").read_text())
                 self.assertEqual(report["unknown_labels_excluded"], 1)
+                self.assertIn("accuracy", report["holdout_metrics"])
                 self.assertFalse(set(report["holdout_train_ids"]) & set(report["holdout_validation_ids"]))
                 batch = frame.iloc[[7, 2, 12]][["id"] + columns[::-1]]
                 batch_path = root / "batch.csv"
@@ -108,6 +110,44 @@ class WorkflowTests(unittest.TestCase):
                 rejected = subprocess.run(altered, capture_output=True, text=True)
                 self.assertNotEqual(rejected.returncode, 0)
                 self.assertIn("Feature contract differs", rejected.stderr)
+
+            raw = pd.DataFrame({"id": ["0012", "0007", "0002"], "sequence": ["ACD", "KKR", "ACD"]})
+            raw_path = root / "final_test_sequences.csv"
+            raw.to_csv(raw_path, index=False)
+            final_path = root / "submission.csv"
+            command = [sys.executable, str(Path(workflow.__file__)), "submit", "--sequences", str(raw_path),
+                       "--features", str(batch_path), "--schema", str(schema),
+                       "--anticancer-model", str(root / "anticancer" / "anticancer_svm.joblib"),
+                       "--hemolytic-model", str(root / "hemolytic" / "hemolytic_svm.joblib"),
+                       "--output", str(final_path)]
+            subprocess.run(command, check=True, capture_output=True, text=True)
+            result = pd.read_csv(final_path)
+            self.assertEqual(list(result), workflow.SUBMISSION_COLUMNS)
+            self.assertEqual(result["sequence"].tolist(), raw["sequence"].tolist())
+            ordered_features = frame.set_index("id").loc[raw["id"], columns]
+            for task, threshold in (("anticancer", 0.4), ("hemolytic", 0.6)):
+                artifact = joblib.load(root / task / f"{task}_svm.joblib")
+                expected = workflow.positive_probability(artifact["model"], ordered_features)
+                np.testing.assert_allclose(result[f"{task}_probability"], expected)
+                np.testing.assert_array_equal(result[f"{task}_prediction"], expected >= threshold)
+            batch.iloc[:2].to_csv(batch_path, index=False)
+            failed = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("exactly cover", failed.stderr)
+
+    def test_submission_verdicts_and_threshold_boundary(self):
+        result = workflow.build_submission(pd.Series(["ACD", "KKR", "LLF", "GGG"]),
+                                           [0.5, 0.9, 0.1, 0.2], [0.1, 0.9, 0.8, 0.2], 0.5, 0.5)
+        self.assertEqual(result["verdict"].tolist(), ["Selective", "Works but toxic",
+                                                     "Toxic and doesn't work", "Does nothing"])
+
+    def test_submission_rejects_invalid_sequences_scores_and_thresholds(self):
+        with self.assertRaisesRegex(ValueError, "uppercase"):
+            workflow.build_submission(pd.Series(["acd"]), [0.1], [0.2], 0.5, 0.5)
+        with self.assertRaisesRegex(ValueError, "finite probability"):
+            workflow.build_submission(pd.Series(["ACD"]), [np.nan], [0.2], 0.5, 0.5)
+        with self.assertRaisesRegex(ValueError, "Threshold"):
+            workflow.validate_threshold(float("nan"))
 
 
 if __name__ == "__main__":
