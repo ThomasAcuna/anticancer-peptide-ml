@@ -14,12 +14,15 @@ import pandas as pd
 import sklearn
 from sklearn.base import clone
 from sklearn.calibration import CalibratedClassifierCV
+from sklearn.feature_selection import VarianceThreshold, f_classif
 from sklearn.metrics import (accuracy_score, balanced_accuracy_score, brier_score_loss,
                              confusion_matrix, matthews_corrcoef, roc_auc_score)
-from sklearn.model_selection import GridSearchCV, StratifiedGroupKFold
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.model_selection import GridSearchCV, RandomizedSearchCV, StratifiedGroupKFold
+from sklearn.pipeline import Pipeline, make_pipeline
+from sklearn.preprocessing import RobustScaler, StandardScaler
 from sklearn.svm import SVC
+from scipy.stats import loguniform
+from peptide_features import NonemptySelectPercentile
 
 
 SUBMISSION_COLUMNS = ["sequence", "anticancer_probability", "anticancer_prediction",
@@ -52,7 +55,8 @@ def read_table(path, id_column):
         header = next(csv.reader(handle), [])
     if len(set(header)) != len(header):
         raise ValueError("CSV has duplicate column names.")
-    frame = pd.read_csv(path, dtype={id_column: str}, encoding="utf-8-sig")
+    frame = pd.read_csv(path, dtype={id_column: str}, encoding="utf-8-sig",
+                        keep_default_na=False, na_values=[""])
     if id_column not in frame or frame.empty:
         raise ValueError("CSV must contain rows and the requested ID column.")
     if frame[id_column].isna().any() or frame[id_column].str.strip().eq("").any():
@@ -99,6 +103,115 @@ def positive_probability(model, features):
     return result
 
 
+def format_validation_report(report):
+    """Render saved metrics without changing model decisions or calculations."""
+    metrics = report["holdout_metrics"]
+    (tn, fp), (fn, tp) = metrics["confusion_matrix_order_0_1"]
+    total, correct = tn + fp + fn + tp, tn + tp
+    task = report["task"]
+    positive = "anticancer" if task == "anticancer" else "hemolytic"
+    rows = [
+        ("Accuracy", f"{metrics['accuracy']:.2%}"),
+        ("Balanced accuracy", f"{metrics['balanced_accuracy']:.2%}"),
+        ("Sensitivity (positive recall)", f"{metrics['positive_recall']:.2%}"),
+        ("Specificity (negative recall)", f"{metrics['negative_recall']:.2%}"),
+        ("ROC AUC", f"{metrics['roc_auc']:.4f}"),
+        ("MCC", f"{metrics['mcc']:.4f}"),
+        ("Brier score (lower is better)", f"{metrics['brier_score']:.4f}"),
+    ]
+    if "training_metrics" in report:
+        rows.insert(0, ("Training accuracy (in-sample)", f"{report['training_metrics']['accuracy']:.2%}"))
+        rows.insert(2, ("Train minus validation gap", f"{100 * (report['training_metrics']['accuracy'] - metrics['accuracy']):+.2f} pp"))
+    parameters = report["best_parameters"]
+    settings = ", ".join(f"{name.removeprefix('svc__')}={value}" for name, value in parameters.items())
+    lines = [
+        f"\n{task.upper()} SVM: VALIDATION RESULTS",
+        f"Evaluation split: {len(report['holdout_train_ids']):,} training / {total:,} validation peptides",
+        f"Result: {correct:,} / {total:,} correct; {fp + fn:,} mistakes",
+        f"Positive class: {positive}; negative class: non-{positive}",
+        "",
+        *[f"  {name:<33} {value:>9}" for name, value in rows],
+        "",
+        f"  Correct positives (TP)             {tp:>9,}",
+        f"  Correct negatives (TN)             {tn:>9,}",
+        f"  False alarms (FP)                  {fp:>9,}",
+        f"  Missed positives (FN)              {fn:>9,}",
+        "",
+        f"Decision threshold: {report['threshold']:.3f}",
+        f"Selected SVM: {settings}",
+        f"Search profile: {report.get('search_profile', 'baseline')}",
+        f"Threshold selection: {report.get('threshold_selection', 'Supplied before evaluation')}",
+        f"Saved model fitting: {report['final_fit']}",
+        "These are held-out validation results, not the final competition score.",
+    ]
+    return "\n".join(lines)
+
+
+def search_svm(features, labels, folds, args):
+    """Select settings exclusively on training folds, retaining baseline candidates."""
+    pipeline = make_pipeline(StandardScaler(), SVC(random_state=args.seed))
+    common = {"svc__C": [0.1, 1.0, 10.0], "svc__class_weight": [None, "balanced"]}
+    grid = [{**common, "svc__kernel": ["linear"]},
+            {**common, "svc__kernel": ["rbf"], "svc__gamma": ["scale", 0.01]}]
+    baseline = GridSearchCV(pipeline, grid, scoring=args.scoring, cv=folds,
+                            n_jobs=args.jobs, error_score="raise")
+    print(f"Searching baseline SVM settings on {len(folds)} training folds...", flush=True)
+    baseline.fit(features, labels)
+    if getattr(args, "search_profile", "baseline") == "baseline":
+        return baseline, {"baseline_cv_score": float(baseline.best_score_)}
+    iterations = getattr(args, "iterations", 64)
+    if iterations < 1:
+        raise ValueError("Search iterations must be positive.")
+    selectors = ["passthrough"]
+    # Avoid selecting zero features on small feature tables.
+    if features.shape[1] >= 4:
+        selectors.extend([NonemptySelectPercentile(f_classif, percentile=50),
+                          NonemptySelectPercentile(f_classif, percentile=75)])
+    tuned_pipeline = Pipeline([("variance", VarianceThreshold()),
+                               ("scaler", StandardScaler()), ("select", "passthrough"),
+                               ("svc", SVC(cache_size=256, random_state=args.seed))])
+    shared = {"scaler": [StandardScaler(), RobustScaler()], "select": selectors,
+              "svc__C": loguniform(1e-2, 1e3), "svc__class_weight": [None, "balanced"]}
+    distributions = [
+        {**shared, "svc__kernel": ["linear"]},
+        {**shared, "svc__kernel": ["rbf"], "svc__gamma": ["scale"]},
+        {**shared, "svc__kernel": ["rbf"], "svc__gamma": loguniform(1e-5, 1.0)},
+    ]
+    expanded = RandomizedSearchCV(tuned_pipeline, distributions, n_iter=iterations,
+                                  scoring=args.scoring, cv=folds, n_jobs=args.jobs,
+                                  random_state=args.seed, error_score="raise")
+    print(f"Searching {iterations} wider settings (scaling, feature selection, C and gamma)...", flush=True)
+    expanded.fit(features, labels)
+    # A wider search is not assumed to beat the original on training CV.
+    selected = expanded if expanded.best_score_ > baseline.best_score_ else baseline
+    return selected, {"baseline_cv_score": float(baseline.best_score_),
+                      "expanded_cv_score": float(expanded.best_score_),
+                      "expanded_candidates": iterations,
+                      "selected_search": "expanded" if selected is expanded else "baseline"}
+
+
+def tune_probability_threshold(estimator, features, labels, groups, folds, seed):
+    """Cross-fit calibration inside training only; never inspect the main validation set."""
+    probabilities = np.full(len(labels), np.nan)
+    for fold_number, (fit, valid) in enumerate(folds, start=1):
+        print(f"Threshold cross-validation: fold {fold_number}/{len(folds)}", flush=True)
+        inner = group_folds(features.iloc[fit], labels.iloc[fit], groups.iloc[fit], 3, seed)
+        model = CalibratedClassifierCV(estimator=clone(estimator), cv=inner,
+                                       method="sigmoid", ensemble=False)
+        model.fit(features.iloc[fit], labels.iloc[fit])
+        probabilities[valid] = positive_probability(model, features.iloc[valid])
+    if not np.isfinite(probabilities).all():
+        raise ValueError("Threshold cross-validation did not cover all training rows.")
+    candidates = np.linspace(0.20, 0.80, 61)
+    # On ties, prefer a threshold closer to 0.5 rather than an extreme cut-off.
+    threshold = max(candidates, key=lambda t: (accuracy_score(labels, probabilities >= t), -abs(t - .5)))
+    return float(threshold), {
+        "method": "Training-only cross-fitted calibrated probabilities; threshold grid 0.20 to 0.80.",
+        "training_oof_accuracy_at_0_5": float(accuracy_score(labels, probabilities >= .5)),
+        "training_oof_accuracy_at_selected": float(accuracy_score(labels, probabilities >= threshold)),
+        "note": "Training tuning estimates; hyperparameters were selected on this training pool. Main validation excluded."}
+
+
 def train(args):
     threshold = validate_threshold(args.threshold)
     schema = read_schema(args.schema)
@@ -138,27 +251,33 @@ def train(args):
 
     x_train, y_train = features.iloc[train_rows], labels.iloc[train_rows]
     folds = group_folds(x_train, y_train, groups.iloc[train_rows], args.cv_folds, args.seed)
-    # Scaling stays inside the pipeline and is refitted independently in every fold.
-    pipeline = make_pipeline(StandardScaler(), SVC(probability=False, random_state=args.seed))
-    common = {"svc__C": [0.1, 1.0, 10.0], "svc__class_weight": [None, "balanced"]}
-    grid = [{**common, "svc__kernel": ["linear"]},
-            {**common, "svc__kernel": ["rbf"], "svc__gamma": ["scale", 0.01]}]
-    search = GridSearchCV(pipeline, grid, scoring=args.scoring, cv=folds,
-                          n_jobs=args.jobs, error_score="raise")
-    search.fit(x_train, y_train)
+    search, search_details = search_svm(x_train, y_train, folds, args)
+    threshold_details = None
+    if getattr(args, "tune_threshold", False):
+        threshold, threshold_details = tune_probability_threshold(
+            search.best_estimator_, x_train, y_train, groups.iloc[train_rows], folds, args.seed)
 
     # Explicit grouped out-of-fold calibration avoids SVC's hidden random CV.
     evaluated = CalibratedClassifierCV(
         estimator=clone(search.best_estimator_), method="sigmoid", cv=folds, ensemble=False)
     evaluated.fit(x_train, y_train)
     probabilities = positive_probability(evaluated, features.iloc[valid_rows])
+    training_probabilities = positive_probability(evaluated, x_train)
     predictions = (probabilities >= threshold).astype(int)
     truth = labels.iloc[valid_rows]
     tn, fp, fn, tp = confusion_matrix(truth, predictions, labels=[0, 1]).ravel()
     report = {
         "task": args.task, "sklearn_version": sklearn.__version__,
-        "selection_metric": args.scoring, "best_parameters": search.best_params_,
+        "selection_metric": args.scoring,
+        "best_parameters": {k: v if isinstance(v, (str, int, float, bool, type(None))) else str(v)
+                            for k, v in search.best_params_.items()},
+        "search_profile": getattr(args, "search_profile", "baseline"),
+        "search_details": search_details,
         "best_inner_cv_score": float(search.best_score_),
+        "training_metrics": {
+            "accuracy": float(accuracy_score(y_train, training_probabilities >= threshold)),
+            "note": "In-sample diagnostic for the evaluation model; not an estimate of generalization."},
+        "feature_count": len(features.columns),
         "holdout_metrics": {
             "accuracy": float(accuracy_score(truth, predictions)),
             "balanced_accuracy": float(balanced_accuracy_score(truth, predictions)),
@@ -172,15 +291,21 @@ def train(args):
         "holdout_train_ids": frame.iloc[train_rows][args.id_column].tolist(),
         "holdout_validation_ids": frame.iloc[valid_rows][args.id_column].tolist(),
         "threshold": threshold,
-        "threshold_selection": "Supplied before evaluation; not tuned on this holdout.",
-        "final_fit": "Selected settings refitted on all supplied known-label rows; holdout metrics above use training split only.",
+        "threshold_selection": ("Selected using training-only cross-validation."
+                                if threshold_details else "Supplied before evaluation; not tuned on this holdout."),
+        "threshold_details": threshold_details,
+        "final_fit": ("Selected settings refitted on all known-label rows after evaluation."
+                      if getattr(args, "refit_all", True)
+                      else "Training split only; validation rows excluded from saved model."),
         "schema": schema, "seed": args.seed,
         "training_csv_sha256": hashlib.sha256(Path(args.input).read_bytes()).hexdigest(),
     }
-    final_folds = group_folds(features, labels, groups, args.cv_folds, args.seed)
-    final_model = CalibratedClassifierCV(
-        estimator=clone(search.best_estimator_), method="sigmoid", cv=final_folds, ensemble=False)
-    final_model.fit(features, labels)
+    final_model = evaluated
+    if getattr(args, "refit_all", True):
+        final_folds = group_folds(features, labels, groups, args.cv_folds, args.seed)
+        final_model = CalibratedClassifierCV(
+            estimator=clone(search.best_estimator_), method="sigmoid", cv=final_folds, ensemble=False)
+        final_model.fit(features, labels)
     output = Path(args.output_dir)
     output.mkdir(parents=True, exist_ok=True)
     joblib.dump({"model": final_model, "schema": schema, "task": args.task,
@@ -188,10 +313,14 @@ def train(args):
                  "sklearn_version": sklearn.__version__, "metadata_columns": metadata},
                 output / f"{args.task}_svm.joblib")
     (output / f"{args.task}_report.json").write_text(json.dumps(report, indent=2) + "\n")
+    pd.DataFrame(search.cv_results_).to_csv(output / f"{args.task}_cv_search.csv", index=False)
+    readable = format_validation_report(report)
+    (output / f"{args.task}_report.txt").write_text(readable + "\n")
     pd.DataFrame({args.id_column: frame.iloc[valid_rows][args.id_column].to_numpy(),
                   "label": truth.to_numpy(), "probability": probabilities,
                   "prediction": predictions}).to_csv(output / f"{args.task}_validation.csv", index=False)
-    print(json.dumps(report["holdout_metrics"], indent=2))
+    print(readable)
+    print(f"Reports and model saved in: {output.resolve()}\n", flush=True)
 
 
 def predict(args):
