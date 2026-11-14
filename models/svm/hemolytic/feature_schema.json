@@ -1,0 +1,35 @@
+{
+  "extractor_version": "34a0fd2cef16e4614d97fbb2c58dac1df17cf9801df4f36474137f46dc9f2f9b",
+  "feature_columns": [
+    "length",
+    "net_charge",
+    "freq_A",
+    "freq_C",
+    "freq_D",
+    "freq_E",
+    "freq_F",
+    "freq_G",
+    "freq_H",
+    "freq_I",
+    "freq_K",
+    "freq_L",
+    "freq_M",
+    "freq_N",
+    "freq_P",
+    "freq_Q",
+    "freq_R",
+    "freq_S",
+    "freq_T",
+    "freq_V",
+    "freq_W",
+    "freq_Y",
+    "hydrophobicity"
+  ],
+  "shared_function": {
+    "module": "src.features",
+    "function": "build_feature_matrix",
+    "mode": "matrix",
+    "augmentation": "none",
+    "augmentation_hash": null
+  }
+}

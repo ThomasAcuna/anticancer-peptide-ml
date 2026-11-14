@@ -1,5 +1,222 @@
 # Luvuyo's SVM starter
 
+## Apply the organizer's dipeptide hint
+
+The runner now has an explicit optional feature experiment:
+
+```bash
+python svm_starter/run_svm.py train \
+  --task anticancer \
+  --add-dipeptides \
+  --search-profile tuned \
+  --iterations 64 --cv-folds 5 --tune-threshold --jobs 2 \
+  --output-dir models/svm_dipeptides
+
+python svm_starter/run_svm.py results \
+  --task anticancer --model-dir models/svm_dipeptides
+```
+
+Copy the new `peptide_features.py` together with the updated runner and workflow.
+`--add-dipeptides` preserves Thomas's feature columns and adds 400 adjacent-pair
+frequencies. Pairs overlap: `KKK` has two `KK` pairs. Counts are divided by
+`length - 1`; one-residue sequences receive zeros. The block is deterministic,
+does not use labels and is available for Thomas to import too. Coordinate this
+optional augmentation when comparing models that should use the same features.
+The default continues to use only his original extractor. A complete existing
+400-column `dpc_`, `dipeptide_` or `svm_dpc_` block is reused instead of adding
+the same type of descriptor again.
+
+The saved model schema records this feature option and the implementation hash.
+Final prediction automatically recreates the option, with no prediction-time
+flag required. Both raw extraction and this augmentation are checked for source
+changes. In tuned candidates, constant features are removed inside each training
+fold before scaling and feature selection. The selector always retains at least
+one variable descriptor. The original baseline candidate grid remains available.
+
+Reports now show in-sample training accuracy and the training-minus-validation
+gap. This diagnoses possible overfitting; training accuracy itself is not the
+score to maximize. Hyperparameters, scalers, selectors and the two task thresholds
+are still chosen using training rows only. All evaluation-model accuracy numbers
+use the same evaluation model before any optional full-data refit.
+
+The included `dipeptide_probe_results.json` records a controlled check on the
+supplied anticancer data using the organizer's **manual feature example**, not
+Thomas's unseen extractor. The same seeded 771/193 stratified split was used.
+Manual features: 70.47% validation accuracy, 73.80% training CV accuracy.
+Manual plus dipeptides: 72.02% validation accuracy, 73.28% training CV accuracy.
+Three more validation predictions were correct, but training CV did not improve;
+this does not establish a dependable generalization gain or a 98% result.
+The feature representations were predeclared, settings selected using three-fold
+training CV, calibration fitted on training only, and threshold fixed at 0.5.
+No automatic switch to other model families was added to your SVM branch.
+
+## Controlled accuracy experiment: start with anticancer
+
+Keep the baseline under `models/svm/` and write the new experiment separately.
+From the repository root, with the existing virtual environment active:
+
+```bash
+python svm_starter/run_svm.py train \
+  --task anticancer \
+  --search-profile tuned \
+  --iterations 64 \
+  --cv-folds 5 \
+  --tune-threshold \
+  --jobs 2 \
+  --output-dir models/svm_tuned
+
+python svm_starter/run_svm.py results \
+  --task anticancer --model-dir models/svm_tuned
+```
+
+The experiment retains the original baseline grid and compares it with a seeded
+randomized search over linear/RBF kernels, C from 0.01 to 1000, numeric RBF gamma
+from 0.00001 to 1 (plus the `scale` option), balanced/unweighted classes,
+StandardScaler/RobustScaler, and all/top 50%/top 75% of extracted features. Feature
+selection is enabled only for tables with at least four features. Scalers and
+selectors are fitted inside each training fold. The original grid is retained if
+the randomized search does not beat it on the same training CV folds. There are
+18 baseline configurations plus the requested randomized candidates, each fitted
+once per CV fold; runtime depends on the feature table and computer.
+
+Thomas's raw feature extractor is unchanged. Each task still uses its own saved
+split, and validation labels are excluded from hyperparameter, preprocessing and
+threshold selection. For the selected settings, probability thresholds from 0.20
+to 0.80 are compared using cross-fitted predictions of training rows. Within each
+threshold fold, the probability calibrator is itself fitted with three grouped
+inner folds. Ties prefer a threshold closer to 0.5. These threshold-tuning scores
+are training estimates (hyperparameters were selected on the same training pool),
+not independent generalization scores. The unchanged main validation split is
+scored after these choices are fixed.
+
+The JSON report records baseline/expanded CV scores and threshold details; a
+`<task>_cv_search.csv` records the winning search object's candidate scores.
+If baseline wins, that CSV contains baseline candidates; the expanded best score
+remains recorded in JSON. Do not interpret the highest search score as the final
+validation accuracy, and do not keep modifying the pipeline against validation
+mistakes until a target percentage appears. Repeated inspection makes that
+validation score increasingly optimistic; the hidden final test is still unseen.
+
+This is an experiment toward better accuracy, not a guarantee of 98%. On 193
+anticancer validation examples, at least 190 correct are needed to exceed 98%.
+If the representation is inadequate, changing hyperparameters may not suffice;
+coordinate any feature changes with Thomas to retain the same shared extractor.
+
+To experiment with hemolysis, repeat with `--task hemolytic`. Predict using both
+tuned models with `predict --model-dir models/svm_tuned`; this requires both task
+artifacts in that directory. Keep your baseline models while evaluating this run.
+
+## Read saved results clearly, without retraining
+
+From the repository root:
+
+```bash
+python svm_starter/run_svm.py results --task anticancer
+python svm_starter/run_svm.py results --task hemolytic
+python svm_starter/run_svm.py results
+```
+
+These commands read the existing JSON reports, including reports saved by older
+starter versions. They do not import the feature extractor, train models, or
+change report/model files. Each report labels the task, evaluation sample counts,
+correct predictions, sensitivity/specificity, AUC/MCC/Brier score, false alarms,
+missed positives, decision threshold and SVM settings. Percentages use two decimal
+places; AUC/MCC/Brier scores use four. When both reports are available, a comparison
+and equally weighted mean validation accuracy are printed. This is a validation
+estimate, not a final-test score. A missing report is reported explicitly.
+
+Future training prints the same readable report and also saves it as
+`models/svm/<task>/<task>_report.txt`. The original full JSON and per-peptide
+validation CSV remain available. To train only the anticancer model:
+
+```bash
+python svm_starter/run_svm.py train --task anticancer
+```
+
+Use this only when training is needed; reading existing results requires no rerun.
+
+## Start here: shared project runner
+
+The new `run_svm.py` connects the workflow to the existing project layout without
+editing any of Thomas's files. Keep this folder **inside** the cloned repository.
+From the repository root, run:
+
+```bash
+source .venv/bin/activate
+cd svm_starter
+python -m unittest discover -s tests -v
+cd ..
+python svm_starter/run_svm.py check-data
+```
+
+The suite now has 13 tests. `check-data` reads `splits/anticancer_train.csv`,
+`splits/anticancer_val.csv`, and the corresponding hemolytic files. It preserves
+their row assignments, rejects exact-sequence overlap and duplicate/malformed
+rows, and checks exact coverage against `initial/` when available. It performs no
+feature extraction, splitting or training. Data preparation in `src/preprocessing.py`
+is not called; its single shared manifest/output filenames therefore cannot
+overwrite either task's data through this runner.
+
+Train both tasks using Thomas's actual function:
+
+```bash
+python svm_starter/run_svm.py train
+```
+
+Default interface: `src.features.build_feature_matrix(sequences)` returning a
+pandas DataFrame with the original row order and default index. That interface
+is a configurable integration contract, **not a claim that the unseen extractor
+already defines it**. If Thomas provides `extract_features(sequence)` returning a
+feature dictionary instead, use:
+
+```bash
+python svm_starter/run_svm.py train \
+  --feature-function extract_features --feature-mode single
+```
+
+Use `--feature-mode dataframe` if his batch function accepts a DataFrame containing
+`sequence`. Use `--feature-module` if his module lives somewhere other than
+`src.features`. No fallback feature formulas are included. If the file contains
+only splitting code, the runner stops before importing/executing it and names
+the missing feature function. The extractor must compute independent per-sequence
+features; data-fitted transformations belong inside the training pipeline.
+
+Both branch implementations must use the same shared function, source version,
+configuration and dependency versions. A source hash and exact feature columns
+are saved per task. Hash checking covers the selected module file, not any
+helper modules or externally changed descriptor libraries; retain the same
+shared code and Python environment for the final run.
+
+Results are stored separately under `models/svm/anticancer/` and
+`models/svm/hemolytic/`. Default training keeps validation out of the saved model,
+so you can compare the reported holdout results with Thomas. Each report records
+the actual split file hashes. Search/calibration use only training rows. Add
+`--task anticancer` or `--task hemolytic` to run one task. After settings have been
+selected, `train --refit-all` evaluates then refits the selected settings on both
+splits for the final model. It must not be used to claim new validation scores
+for that full-data model. Thresholds stay at 0.5 unless explicitly supplied per
+task before evaluation.
+
+Once both models are saved, generate the final CSV from raw sequences in one call:
+
+```bash
+python svm_starter/run_svm.py predict \
+  --input final_test_sequences.csv \
+  --template submission_template.csv \
+  --output submission_svm.csv
+```
+
+This loads the saved extractor identity and models, builds features, writes the
+six required columns, and times the whole run without retraining or uploading.
+It caches a shared extraction across the two models where compatible. It preserves
+original sequences and final row order, and rejects an extractor source change
+instead of silently using different features. Use only trusted team source/model
+files. The two SVM artifacts have their own saved thresholds.
+
+The original export-based commands remain below for advanced/manual use. Unlike
+the new project runner's default, their legacy training function refits on all
+known-label rows after evaluation.
+
 Independent starter for Hack2TheFuture 2026, updated against the supplied Biology
 Track challenge description and event slides. The upstream repository returns
 404 for the connected GitHub account. These files have NOT been integrated with,
