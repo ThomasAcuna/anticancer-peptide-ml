@@ -1,0 +1,55 @@
+{
+  "note": "Controlled feature probe using organizer manual example, not Thomas\u2019s unseen extractor. Same seed42 stratified 771/193 split. Parameters selected on training-only three-fold CV, threshold fixed at .5. Two predeclared representations evaluated once; no claim of 98%.",
+  "results": [
+    {
+      "representation": "organizer_manual_features",
+      "feature_count": 23,
+      "training_cv_accuracy": 0.7380025940337225,
+      "training_accuracy": 0.8378728923476005,
+      "validation_accuracy": 0.7046632124352331,
+      "validation_auc": 0.7562285223367698,
+      "confusion_matrix": [
+        [
+          67,
+          30
+        ],
+        [
+          27,
+          69
+        ]
+      ],
+      "parameters": {
+        "select": "passthrough",
+        "svc__C": "1.0",
+        "svc__gamma": "scale",
+        "svc__kernel": "rbf"
+      },
+      "seconds": 6.406770228000823
+    },
+    {
+      "representation": "organizer_manual_plus_dipeptides",
+      "feature_count": 423,
+      "training_cv_accuracy": 0.7328145265888457,
+      "training_accuracy": 0.8793774319066148,
+      "validation_accuracy": 0.7202072538860104,
+      "validation_auc": 0.7991838487972509,
+      "confusion_matrix": [
+        [
+          69,
+          28
+        ],
+        [
+          26,
+          70
+        ]
+      ],
+      "parameters": {
+        "select": "passthrough",
+        "svc__C": "1.0",
+        "svc__gamma": "0.001",
+        "svc__kernel": "rbf"
+      },
+      "seconds": 4.974762739000653
+    }
+  ]
+}

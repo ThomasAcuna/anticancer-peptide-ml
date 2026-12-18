@@ -1,0 +1,27 @@
+
+ANTICANCER SVM: VALIDATION RESULTS
+Evaluation split: 771 training / 193 validation peptides
+Result: 133 / 193 correct; 60 mistakes
+Positive class: anticancer; negative class: non-anticancer
+
+  Training accuracy (in-sample)        84.95%
+  Accuracy                             68.91%
+  Train minus validation gap        +16.04 pp
+  Balanced accuracy                    68.91%
+  Sensitivity (positive recall)        68.75%
+  Specificity (negative recall)        69.07%
+  ROC AUC                              0.7583
+  MCC                                  0.3782
+  Brier score (lower is better)        0.2001
+
+  Correct positives (TP)                    66
+  Correct negatives (TN)                    67
+  False alarms (FP)                         30
+  Missed positives (FN)                     30
+
+Decision threshold: 0.500
+Selected SVM: C=1.0, class_weight=None, gamma=scale, kernel=rbf
+Search profile: baseline
+Threshold selection: Supplied before evaluation; not tuned on this holdout.
+Saved model fitting: Training split only; validation rows excluded from saved model.
+These are held-out validation results, not the final competition score.
