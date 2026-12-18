@@ -23,3 +23,13 @@ models/*.joblib
 
 # VS Code settings
 .vscode/
+
+# Local prediction and temporary files
+final_test_sequences.csv
+submission.csv
+test_submission.csv
+tatus
+
+# Generated model files
+models/**/*.joblib
+models/**/*.pkl
