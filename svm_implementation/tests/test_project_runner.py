@@ -14,8 +14,8 @@ import peptide_features
 
 class ProjectRunnerTests(unittest.TestCase):
     def make_project(self, root):
-        (root / "splits").mkdir()
-        (root / "initial").mkdir()
+        (root / "data" / "splits").mkdir(parents=True)
+        (root / "data" / "initial").mkdir(parents=True)
         (root / "src").mkdir()
         (root / "src" / "__init__.py").write_text("")
         # Synthetic plumbing fixture, not an alternative biological extractor.
@@ -30,20 +30,20 @@ class ProjectRunnerTests(unittest.TestCase):
         seqs = ["ACD" + aa[i // 20] + aa[i % 20] for i in range(120)]
         for task in run_svm.TASKS:
             frame = pd.DataFrame({"sequence": seqs, "label": np.arange(120) % 2})
-            frame.to_csv(root / "initial" / f"{task}_train.csv", index=False)
+            frame.to_csv(root / "data" / "initial" / f"{task}_train.csv", index=False)
             train, valid = train_test_split(frame, test_size=.2, stratify=frame.label, random_state=42)
-            train.to_csv(root / "splits" / f"{task}_train.csv", index=False)
-            valid.to_csv(root / "splits" / f"{task}_val.csv", index=False)
+            train.to_csv(root / "data" / "splits" / f"{task}_train.csv", index=False)
+            valid.to_csv(root / "data" / "splits" / f"{task}_val.csv", index=False)
 
     def test_preserves_team_split_and_original_coverage(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.make_project(root)
             result = run_svm.load_shared_split(root, "anticancer")
-            original_train = pd.read_csv(root / "splits" / "anticancer_train.csv")
+            original_train = pd.read_csv(root / "data" / "splits" / "anticancer_train.csv")
             self.assertEqual(result.loc[result.split.eq("train"), "sequence"].tolist(), original_train.sequence.tolist())
             self.assertEqual(result.split.value_counts().to_dict(), {"train": 96, "validation": 24})
-            valid_path = root / "splits" / "anticancer_val.csv"
+            valid_path = root / "data" / "splits" / "anticancer_val.csv"
             valid = pd.read_csv(valid_path)
             valid.loc[0, "sequence"] = original_train.sequence.iloc[0]
             valid.to_csv(valid_path, index=False)

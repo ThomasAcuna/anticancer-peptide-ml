@@ -13,7 +13,7 @@ from sklearn.metrics import accuracy_score, confusion_matrix
 from features import build_feature_matrix
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT / "splits"
+DATA_DIR = ROOT / "data" / "splits"
 
 cv = StratifiedKFold(
     n_splits=5,

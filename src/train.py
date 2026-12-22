@@ -11,7 +11,7 @@ from features import build_feature_matrix
 
 # Project directories
 ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT / "splits"
+DATA_DIR = ROOT / "data" / "splits"
 
 # 1. Load training and validation data
 train_df = pd.read_csv(DATA_DIR / "anticancer_train.csv")

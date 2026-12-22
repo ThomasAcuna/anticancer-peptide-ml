@@ -7,7 +7,7 @@ from sklearn.metrics import accuracy_score
 from features import build_feature_matrix
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT / "splits"
+DATA_DIR = ROOT / "data" / "splits"
 
 # Load training and validation sets
 train_df = pd.read_csv(DATA_DIR / "anticancer_train.csv")

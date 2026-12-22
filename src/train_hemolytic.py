@@ -14,7 +14,7 @@ from features import build_feature_matrix
 
 # Project paths
 ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT / "splits"
+DATA_DIR = ROOT / "data" / "splits"
 
 # Load hemolytic datasets
 train_df = pd.read_csv(DATA_DIR / "hemolytic_train.csv")
