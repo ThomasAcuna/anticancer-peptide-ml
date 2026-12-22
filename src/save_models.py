@@ -7,7 +7,7 @@ from sklearn.ensemble import RandomForestClassifier
 from features import build_feature_matrix
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT / "initial"
+DATA_DIR = ROOT / "data" / "initial"
 MODEL_DIR = ROOT / "models"
 
 MODEL_DIR.mkdir(exist_ok=True)

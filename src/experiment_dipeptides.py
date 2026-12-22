@@ -1,4 +1,3 @@
-
 from pathlib import Path
 import pandas as pd
 
@@ -9,7 +8,7 @@ from sklearn.metrics import accuracy_score
 from features import build_feature_matrix
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT / "splits"
+DATA_DIR = ROOT / "data" / "splits"
 
 train_df = pd.read_csv(DATA_DIR / "anticancer_train.csv")
 val_df = pd.read_csv(DATA_DIR / "anticancer_val.csv")

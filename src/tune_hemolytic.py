@@ -11,7 +11,7 @@ from sklearn.model_selection import (
 from features import build_feature_matrix
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT / "splits"
+DATA_DIR = ROOT / "data" / "splits"
 
 # Load training data only
 train_df = pd.read_csv(

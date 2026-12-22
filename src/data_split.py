@@ -1,11 +1,10 @@
-
 from pathlib import Path
 import pandas as pd
 from sklearn.model_selection import train_test_split
 
-ROOT = Path(__file__).resolve().parent
-INPUT_DIR = ROOT / "initial"
-OUTPUT_DIR = ROOT / "splits"
+ROOT = Path(__file__).resolve().parent.parent
+INPUT_DIR = ROOT / "data" / "initial"
+OUTPUT_DIR = ROOT / "data" / "splits"
 
 def split_dataset(name):
     file_path = INPUT_DIR / f"{name}_train.csv"

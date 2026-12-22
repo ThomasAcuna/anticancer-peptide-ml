@@ -46,7 +46,7 @@ def read_labeled(path):
     return frame
 
 
-def load_shared_split(root, task, split_dir="splits"):
+def load_shared_split(root, task, split_dir="data/splits"):
     split_root = rooted(root, split_dir)
     training = read_labeled(split_root / f"{task}_train.csv")
     validation = read_labeled(split_root / f"{task}_val.csv")
@@ -55,12 +55,12 @@ def load_shared_split(root, task, split_dir="splits"):
     training["split"] = "train"
     validation["split"] = "validation"
     combined = pd.concat([training, validation], ignore_index=True)
-    original_path = root / "initial" / f"{task}_train.csv"
+    original_path = root / "data" / "initial" / f"{task}_train.csv"
     if original_path.exists():
         original = read_labeled(original_path)
         pairs = lambda f: Counter(zip(f.sequence, f.label))
         if pairs(original) != pairs(combined):
-            raise ValueError(f"{task}: shared splits do not exactly cover initial/{task}_train.csv.")
+            raise ValueError(f"{task}: shared splits do not exactly cover data/initial/{task}_train.csv.")
     combined["id"] = [f"{task}_{hashlib.sha256(s.encode()).hexdigest()}" for s in combined.sequence]
     combined["sequence_group"] = combined.sequence
     return combined
@@ -194,7 +194,7 @@ def show_results(args):
         path = model_dir / task / f"{task}_report.json"
         if not path.is_file():
             print(f"\nNo saved {task} report found at {path}.")
-            print(f"Train this task with: python svm_starter/run_svm.py train --task {task}")
+            print(f"Train this task with: python svm_implementation/run_svm.py train --task {task}")
             continue
         report = json.loads(path.read_text())
         if report["task"] != task:
@@ -257,12 +257,12 @@ def predict_sequences(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", default=str(ROOT), help="Project root; defaults to parent of svm_starter")
+    parser.add_argument("--root", default=str(ROOT), help="Project root; defaults to parent of svm_implementation")
     sub = parser.add_subparsers(dest="command", required=True)
     check = sub.add_parser("check-data", help="Validate real shared splits without importing features or training")
-    check.add_argument("--split-dir", default="splits")
+    check.add_argument("--split-dir", default="data/splits")
     fit = sub.add_parser("train")
-    fit.add_argument("--split-dir", default="splits")
+    fit.add_argument("--split-dir", default="data/splits")
     fit.add_argument("--task", choices=["both", *TASKS], default="both")
     fit.add_argument("--feature-module", default="src.features")
     fit.add_argument("--feature-function", default="build_feature_matrix")

@@ -31,5 +31,12 @@ test_submission.csv
 tatus
 
 # Generated model files
-models/**/*.joblib
-models/**/*.pkl
+*.joblib
+*.pkl
+
+# local_artifacts
+local_artifacts/
+
+# Generated SVM artifacts
+svm_implementation/artifacts/
+svm_implementation/predictions/
